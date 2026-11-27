@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AlipaySdk } from 'alipay-sdk';
+import { buildUnpaidPreview, runServerMicroAudit } from './auditors.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
@@ -14,6 +15,9 @@ const SANDBOX_CONFIG_FILE = path.join(PROJECT_ROOT, '.alipay-sandbox.json');
 
 const PORT = Number(process.env.PORT || 4178);
 const HMAC_SECRET = process.env.PAYWALL_HMAC_SECRET || 'payperproof-dev-secret-2026';
+const LLM_BASE_URL = (process.env.LLM_BASE_URL || 'https://api-inference.modelscope.cn/v1').replace(/\/$/, '');
+const LLM_API_KEY = (process.env.LLM_API_KEY || '').trim();
+const LLM_MODEL = process.env.LLM_MODEL || 'Qwen/Qwen2.5-72B-Instruct';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -32,7 +36,20 @@ function normalizeAmountText(value) {
   return `${BigInt(match[1]).toString()}.${(match[2] || '').padEnd(2, '0')}`;
 }
 
-function loadAlipayConfig() {
+function loadAlipayConfig(options = {}) {
+  if (options.forceDemoMode) {
+    return {
+      mode: 'demo',
+      appId: '',
+      privateKey: '',
+      alipayPublicKey: '',
+      gateway: '',
+      notifyUrl: '',
+      sellerId: '',
+      sellerEmail: '',
+      publicBaseUrl: '',
+    };
+  }
   const requestedMode = (process.env.ALIPAY_AIPAY_MODE || '').trim().toLowerCase();
   const envAppId = (process.env.ALIPAY_APP_ID || process.env.ALIPAY_AIPAY_APP_ID || '').trim();
   const envPrivateKey = (process.env.ALIPAY_PRIVATE_KEY || '').trim();
@@ -42,7 +59,6 @@ function loadAlipayConfig() {
   const envSellerEmail = (process.env.ALIPAY_SELLER_EMAIL || '').trim();
   const envPublicBaseUrl = (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/$/, '');
 
-  // Live production mode requires full RSA2 production credentials (PKCS#1 private key for Node.js)
   if (requestedMode === 'live' && envAppId && envPrivateKey && envPublicKey) {
     return {
       mode: 'live',
@@ -57,7 +73,6 @@ function loadAlipayConfig() {
     };
   }
 
-  // Official Alipay sandbox via env vars or project-root .alipay-sandbox.json (Node.js uses appPrivatePkcsKey)
   if (requestedMode === 'alipay_sandbox' && envAppId && envPrivateKey && envPublicKey) {
     return {
       mode: 'alipay_sandbox',
@@ -77,7 +92,6 @@ function loadAlipayConfig() {
       const raw = JSON.parse(fs.readFileSync(SANDBOX_CONFIG_FILE, 'utf-8'));
       const appEntry = Array.isArray(raw.appIds) && raw.appIds.length > 0 ? raw.appIds[0] : raw;
       const appId = String(appEntry.appId || appEntry.app_id || '').trim();
-      // Per official alipay-sdk-reminder.md: Node.js MUST use PKCS#1 (appPrivatePkcsKey), raw without PEM wrappers
       const privateKey = String(appEntry.appPrivatePkcsKey || '').trim();
       const alipayPublicKey = String(appEntry.alipayPublicKey || appEntry.alipay_public_key || '').trim();
       if (appId && privateKey && alipayPublicKey) {
@@ -94,7 +108,7 @@ function loadAlipayConfig() {
         };
       }
     } catch {
-      // Fall back to demo mode if sandbox config is unreadable
+      // Fallback to demo mode
     }
   }
 
@@ -109,6 +123,67 @@ function loadAlipayConfig() {
     sellerEmail: envSellerEmail,
     publicBaseUrl: envPublicBaseUrl,
   };
+}
+
+function sanitizeOrderForClient(order) {
+  if (!order) return null;
+  const { fullDeliverable: _secret, ...safe } = order;
+  return safe;
+}
+
+async function maybeEnhanceDeliverableWithLlm(skuId, inputText, baseDeliverable) {
+  if (!LLM_API_KEY || !inputText || baseDeliverable.llmEnhanced) {
+    return baseDeliverable;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7500);
+  try {
+    const resp = await fetch(`${LLM_BASE_URL}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${LLM_API_KEY}`,
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: LLM_MODEL,
+        temperature: 0.35,
+        max_tokens: 700,
+        messages: [
+          {
+            role: 'system',
+            content:
+              '你是专业微交付精修顾问。基于用户提交的原文与已扫出的风险项，严格返回合法 JSON（无 markdown 包裹）：{"negotiationScript":"可直接发给对方的高情商沟通话术（120-220字）","cleanRewriteDraft":"可直接替换使用的干净改写稿（150-300字）"}。',
+          },
+          {
+            role: 'user',
+            content: `服务类型：${skuId}\n原文：\n${String(inputText).slice(0, 1500)}\n已检出风险：${[baseDeliverable.freePreviewFinding, ...baseDeliverable.lockedFindings].map((f) => f.title).join('；')}`,
+          },
+        ],
+      }),
+    });
+    if (!resp.ok) return baseDeliverable;
+    const data = await resp.json();
+    const raw = String(data?.choices?.[0]?.message?.content || '')
+      .trim()
+      .replace(/^```json\s*/i, '')
+      .replace(/```$/i, '')
+      .trim();
+    const parsed = JSON.parse(raw);
+    if (parsed?.negotiationScript && parsed?.cleanRewriteDraft) {
+      return {
+        ...baseDeliverable,
+        negotiationScript: String(parsed.negotiationScript),
+        cleanRewriteDraft: String(parsed.cleanRewriteDraft),
+        llmEnhanced: true,
+      };
+    }
+    return baseDeliverable;
+  } catch {
+    return baseDeliverable;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function createOrderStore(persistToDisk) {
@@ -127,7 +202,7 @@ function createOrderStore(persistToDisk) {
         for (const id of parsed.notifyIds) processedNotifyIds.add(id);
       }
     } catch {
-      // Ignore corrupt cache and start clean
+      // Start fresh on corrupt cache
     }
   }
 
@@ -158,7 +233,7 @@ function createOrderStore(persistToDisk) {
       flush();
     },
     list(limit = 30) {
-      return Array.from(orders.values()).reverse().slice(0, limit);
+      return Array.from(orders.values()).reverse().slice(0, limit).map(sanitizeOrderForClient);
     },
     size() {
       return orders.size;
@@ -229,10 +304,14 @@ function resolveRequestOrigin(req, publicBaseUrl) {
   return `${proto}://${host}`;
 }
 
+/**
+ * @param {{ persistToDisk?: boolean; forceDemoMode?: boolean }} [options]
+ */
 export function createPayPerProofServer(options = {}) {
   const persistToDisk = options.persistToDisk ?? process.env.NODE_ENV !== 'test';
+  const forceDemoMode = Boolean(options.forceDemoMode);
   const store = createOrderStore(persistToDisk);
-  const alipayConfig = loadAlipayConfig();
+  const alipayConfig = loadAlipayConfig({ forceDemoMode });
 
   let alipaySdk = null;
   if (alipayConfig.mode === 'live' || alipayConfig.mode === 'alipay_sandbox') {
@@ -254,6 +333,9 @@ export function createPayPerProofServer(options = {}) {
       sendJson(res, 200, {
         ok: true,
         app: 'pay-per-proof',
+        version: '2.0.0',
+        serverPaywall: true,
+        serverLlmEnabled: Boolean(LLM_API_KEY),
         alipayMode: alipayConfig.mode,
         alipaySdkLoaded: Boolean(alipaySdk),
         gateway: alipayConfig.gateway || null,
@@ -263,7 +345,26 @@ export function createPayPerProofServer(options = {}) {
       return;
     }
 
-    // Create order + generate official Alipay pageExec POST form when Alipay SDK is configured
+    // TRUE SERVER-SIDE PAYWALL: returns ONLY free 30% preview + locked titles (NEVER leaks locked analysis/rewrites!)
+    if (urlPath === '/api/audit/preview' && req.method === 'POST') {
+      try {
+        const body = JSON.parse(await readBody(req));
+        const skuId = String(body.skuId || 'contract_audit');
+        const inputText = String(body.inputText || '').trim();
+        if (!inputText) {
+          sendJson(res, 400, { error: '请输入待诊断文本' });
+          return;
+        }
+        const full = runServerMicroAudit(skuId, inputText);
+        const preview = buildUnpaidPreview(full);
+        sendJson(res, 200, { preview });
+      } catch (err) {
+        sendJson(res, 400, { error: err instanceof Error ? err.message : 'Preview audit error' });
+      }
+      return;
+    }
+
+    // Create order & hold full deliverable STRICTLY on server until payment verified
     if (urlPath === '/api/orders' && req.method === 'POST') {
       try {
         const body = JSON.parse(await readBody(req));
@@ -273,7 +374,9 @@ export function createPayPerProofServer(options = {}) {
         const amountYuan = Math.max(0.01, Number(body.amountYuan || 0.01));
         const amountText = amountYuan.toFixed(2);
         const channel = body.channel === 'agent_pay' ? 'agent_pay' : 'vibe_pay';
-        const deliverableFingerprint = String(body.deliverableFingerprint || 'FP-UNKNOWN');
+        const inputText = String(body.inputText || '').slice(0, 6000);
+        const fullDeliverable = runServerMicroAudit(skuId, inputText || skuName);
+        const deliverableFingerprint = String(body.deliverableFingerprint || fullDeliverable.fingerprint);
         const hmacToken = signOrder(orderId, skuId, amountYuan, deliverableFingerprint);
 
         const order = {
@@ -287,6 +390,8 @@ export function createPayPerProofServer(options = {}) {
           hmacToken,
           deliverableFingerprint,
           alipayMode: alipayConfig.mode,
+          inputText,
+          fullDeliverable,
           qrPayload: `alipay://platformapi/startapp?appId=20000067&url=payperproof:${orderId}:CNY:${amountText}`,
         };
 
@@ -302,7 +407,6 @@ export function createPayPerProofServer(options = {}) {
               product_code: 'FAST_INSTANT_TRADE_PAY',
             },
           };
-          // Per official Vibe Pay spec: omit notifyUrl cleanly when not configured
           if (alipayConfig.notifyUrl) {
             requestOptions.notifyUrl = alipayConfig.notifyUrl;
           }
@@ -310,7 +414,8 @@ export function createPayPerProofServer(options = {}) {
         }
 
         store.set(orderId, order);
-        sendJson(res, 201, { order, paymentHtml, alipayMode: alipayConfig.mode });
+        // Never include fullDeliverable in unpaid order creation response!
+        sendJson(res, 201, { order: sanitizeOrderForClient(order), paymentHtml, alipayMode: alipayConfig.mode });
       } catch (err) {
         sendJson(res, 400, { error: err instanceof Error ? err.message : 'Invalid order request' });
       }
@@ -332,12 +437,7 @@ export function createPayPerProofServer(options = {}) {
         }
 
         const verified = alipaySdk.checkNotifySignV2(params);
-        if (!verified) {
-          sendText(res, 200, 'fail');
-          return;
-        }
-
-        if (params.app_id !== alipayConfig.appId) {
+        if (!verified || params.app_id !== alipayConfig.appId) {
           sendText(res, 200, 'fail');
           return;
         }
@@ -388,7 +488,7 @@ export function createPayPerProofServer(options = {}) {
       return;
     }
 
-    // Active server-side trade query (alipay.trade.query) — primary reconciliation fallback when notify_url is omitted
+    // Active server-side trade query (alipay.trade.query) — returns full deliverable ONLY once verified paid!
     const queryMatch = urlPath.match(/^\/api\/orders\/([^/]+)\/query$/);
     if (queryMatch && req.method === 'POST') {
       const orderId = decodeURIComponent(queryMatch[1]);
@@ -399,11 +499,13 @@ export function createPayPerProofServer(options = {}) {
       }
 
       if (!alipaySdk) {
+        const isPaid = order.status === 'DELIVERED' || order.status === 'PAID_VERIFIED';
         sendJson(res, 200, {
           ok: true,
-          paid: order.status === 'DELIVERED' || order.status === 'PAID_VERIFIED',
-          tradeStatus: order.status === 'DELIVERED' ? 'TRADE_SUCCESS' : 'WAIT_BUYER_PAY',
-          order,
+          paid: isPaid,
+          tradeStatus: isPaid ? 'TRADE_SUCCESS' : 'WAIT_BUYER_PAY',
+          order: sanitizeOrderForClient(order),
+          deliverable: isPaid ? order.fullDeliverable : null,
           alipayMode: alipayConfig.mode,
         });
         return;
@@ -430,16 +532,25 @@ export function createPayPerProofServer(options = {}) {
           order.deliveredAt = order.deliveredAt || order.paidAt;
           order.alipayTradeNo = tradeNo || order.alipayTradeNo;
           order.tradeStatus = tradeStatus;
+          if (order.fullDeliverable && !order.fullDeliverable.llmEnhanced) {
+            order.fullDeliverable = await maybeEnhanceDeliverableWithLlm(
+              order.skuId,
+              order.inputText,
+              order.fullDeliverable,
+            );
+          }
           store.set(order.orderId, order);
         }
 
+        const isPaid = order.status === 'DELIVERED' || order.status === 'PAID_VERIFIED';
         sendJson(res, 200, {
           ok: true,
-          paid: order.status === 'DELIVERED' || order.status === 'PAID_VERIFIED',
+          paid: isPaid,
           tradeStatus,
           alipayCode: result?.code || null,
           alipaySubMsg: result?.subMsg || result?.sub_msg || null,
-          order,
+          order: sanitizeOrderForClient(order),
+          deliverable: isPaid ? order.fullDeliverable : null,
           alipayMode: alipayConfig.mode,
         });
       } catch (err) {
@@ -450,7 +561,6 @@ export function createPayPerProofServer(options = {}) {
       return;
     }
 
-    // Official Alipay close trade endpoint (alipay.trade.close)
     const closeMatch = urlPath.match(/^\/api\/orders\/([^/]+)\/close$/);
     if (closeMatch && req.method === 'POST') {
       const orderId = decodeURIComponent(closeMatch[1]);
@@ -474,7 +584,6 @@ export function createPayPerProofServer(options = {}) {
       return;
     }
 
-    // Official Alipay refund endpoint (alipay.trade.refund)
     const refundMatch = urlPath.match(/^\/api\/orders\/([^/]+)\/refund$/);
     if (refundMatch && req.method === 'POST') {
       const orderId = decodeURIComponent(refundMatch[1]);
@@ -503,7 +612,6 @@ export function createPayPerProofServer(options = {}) {
       return;
     }
 
-    // Official Alipay refund query endpoint (alipay.trade.fastpay.refund.query)
     const refundQueryMatch = urlPath.match(/^\/api\/orders\/([^/]+)\/refund-query$/);
     if (refundQueryMatch && req.method === 'POST') {
       const orderId = decodeURIComponent(refundQueryMatch[1]);
@@ -554,14 +662,14 @@ export function createPayPerProofServer(options = {}) {
         order.deliveredAt = order.paidAt;
         order.alipayTradeNo = `20261127220014${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
         store.set(order.orderId, order);
-        sendJson(res, 200, { ok: true, order });
+        sendJson(res, 200, { ok: true, order: sanitizeOrderForClient(order) });
       } catch (err) {
         sendJson(res, 400, { error: err instanceof Error ? err.message : 'Webhook error' });
       }
       return;
     }
 
-    // Strict paywall verification endpoint: returns 403 if unpaid or tampered!
+    // TRUE PAYWALL DELIVERY ENDPOINT: returns HTTP 403 if unpaid/tampered, and ONLY delivers locked findings + negotiation script after payment!
     const deliverMatch = urlPath.match(/^\/api\/orders\/([^/]+)\/deliver$/);
     if (deliverMatch && req.method === 'GET') {
       const orderId = decodeURIComponent(deliverMatch[1]);
@@ -572,14 +680,26 @@ export function createPayPerProofServer(options = {}) {
         return;
       }
       if (order.status !== 'DELIVERED' && order.status !== 'PAID_VERIFIED') {
-        sendJson(res, 403, { error: '403 支付门禁拦截：该订单尚未完成支付宝收款验签，禁止越权获取完整交付物！' });
+        sendJson(res, 403, { error: '403 支付门禁拦截：该订单尚未完成支付宝收款验签，完整修改稿与谈判话术仅托管于服务端，禁止越权获取！' });
         return;
       }
       if (!verifyOrderSignature(order, token)) {
         sendJson(res, 403, { error: '403 令牌篡改拦截：订单 HMAC 签名无效！' });
         return;
       }
-      sendJson(res, 200, { unlocked: true, order });
+      if (order.fullDeliverable && !order.fullDeliverable.llmEnhanced) {
+        order.fullDeliverable = await maybeEnhanceDeliverableWithLlm(
+          order.skuId,
+          order.inputText,
+          order.fullDeliverable,
+        );
+        store.set(order.orderId, order);
+      }
+      sendJson(res, 200, {
+        unlocked: true,
+        order: sanitizeOrderForClient(order),
+        deliverable: order.fullDeliverable,
+      });
       return;
     }
 
@@ -588,7 +708,7 @@ export function createPayPerProofServer(options = {}) {
       return;
     }
 
-    // Static bundle hosting with SPA fallback (including GET /payment/return synchronous return page)
+    // Static bundle hosting with SPA fallback (including GET /payment/return)
     const safePath = path.normalize(urlPath).replace(/^(\.\.[/\\])+/, '');
     let filePath = path.join(DIST_DIR, safePath === '/' ? 'index.html' : safePath);
     if (!filePath.startsWith(DIST_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
@@ -608,6 +728,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const server = createPayPerProofServer();
   server.listen(PORT, '0.0.0.0', () => {
     const mode = loadAlipayConfig().mode;
-    console.log(`[pay-per-proof] listening on http://0.0.0.0:${PORT} (Alipay mode: ${mode})`);
+    console.log(`[pay-per-proof] listening on http://0.0.0.0:${PORT} (Alipay mode: ${mode}, serverPaywall: true)`);
   });
 }

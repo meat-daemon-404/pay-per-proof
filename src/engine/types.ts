@@ -11,6 +11,23 @@ export interface AuditFinding {
   rewriteSuggestion: string;
 }
 
+export interface LockedFindingSummary {
+  id: string;
+  severity: 'high' | 'medium' | 'low';
+  title: string;
+}
+
+export interface AuditPreview {
+  skuId: ServiceSkuId;
+  riskScore: number; // 0 - 100
+  riskLabel: string;
+  headline: string;
+  freePreviewFinding: AuditFinding;
+  lockedSummaries: LockedFindingSummary[];
+  lockedCount: number;
+  fingerprint: string;
+}
+
 export interface AuditDeliverable {
   skuId: ServiceSkuId;
   riskScore: number; // 0 - 100
@@ -19,6 +36,9 @@ export interface AuditDeliverable {
   freePreviewFinding: AuditFinding;
   lockedFindings: AuditFinding[];
   actionChecklist: string[];
+  negotiationScript?: string;
+  cleanRewriteDraft?: string;
+  llmEnhanced?: boolean;
   fingerprint: string;
 }
 
@@ -47,6 +67,7 @@ export interface PayOrder {
   hmacToken: string;
   alipayTradeNo?: string;
   deliverableFingerprint: string;
+  inputText?: string;
 }
 
 export interface AgentPayStep {
@@ -54,7 +75,7 @@ export interface AgentPayStep {
   skillName: string;
   skuId: ServiceSkuId;
   priceYuan: number;
-  status: 'pending' | 'auto_paid' | 'awaiting_human_approval' | 'human_approved' | 'rejected';
+  status: 'pending' | 'auto_simulated' | 'auto_paid' | 'awaiting_human_approval' | 'human_approved' | 'rejected';
   orderId?: string;
   alipayTradeNo?: string;
   fingerprint?: string;
