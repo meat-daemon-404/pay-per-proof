@@ -53,11 +53,18 @@ export default function App() {
     runMicroAudit('contract_audit', SERVICE_SKUS[0].sampleText),
   );
   const [activeOrder, setActiveOrder] = useState<PayOrder | null>(null);
+  const [paymentHtml, setPaymentHtml] = useState<string | null>(null);
   const [unlockedFingerprint, setUnlockedFingerprint] = useState<string | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [securityTestMsg, setSecurityTestMsg] = useState<string | null>(null);
+  const [returnBanner, setReturnBanner] = useState<{
+    status: 'checking' | 'paid' | 'pending' | 'neutral';
+    message: string;
+    tradeNo?: string;
+    orderId?: string;
+  } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [alipayMode, setAlipayMode] = useState<'sandbox' | 'live'>('sandbox');
+  const [alipayMode, setAlipayMode] = useState<'demo' | 'alipay_sandbox' | 'live'>('demo');
   const [orderHistory, setOrderHistory] = useState<PayOrder[]>([]);
 
   // Agent Pay Autonomous Delegation Mode
@@ -73,12 +80,58 @@ export default function App() {
   useEffect(() => {
     fetch('/api/health')
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { alipayMode?: 'sandbox' | 'live' } | null) => {
+      .then((data: { alipayMode?: 'demo' | 'alipay_sandbox' | 'live' } | null) => {
         if (data?.alipayMode) setAlipayMode(data.alipayMode);
       })
       .catch(() => {
         // Fallback when running static preview without Node backend
       });
+
+    // Synchronous return route handler (/payment/return) — never trust raw URL params as payment proof; verify via server trade.query!
+    if (window.location.pathname === '/payment/return') {
+      const params = new URLSearchParams(window.location.search);
+      const outTradeNo = params.get('out_trade_no') || '';
+      if (!outTradeNo) {
+        setReturnBanner({
+          status: 'neutral',
+          message: '支付宝同步回跳结果页已就绪：当前未携带待查订单号。请返回工作台发起微额支付，或通过订单列表核验状态。',
+        });
+        return;
+      }
+      setReturnBanner({
+        status: 'checking',
+        orderId: outTradeNo,
+        message: `正在通过服务端 alipay.trade.query 主动核验订单 ${outTradeNo} 的支付宝真实收款结果…`,
+      });
+      fetch(`/api/orders/${encodeURIComponent(outTradeNo)}/query`, { method: 'POST' })
+        .then((r) => r.json())
+        .then((data: { paid?: boolean; order?: PayOrder; tradeStatus?: string; error?: string }) => {
+          if (data.paid && data.order) {
+            setActiveOrder(data.order);
+            setUnlockedFingerprint(data.order.deliverableFingerprint);
+            setOrderHistory((prev) => [data.order!, ...prev.filter((o) => o.orderId !== data.order!.orderId)]);
+            setReturnBanner({
+              status: 'paid',
+              orderId: data.order.orderId,
+              tradeNo: data.order.alipayTradeNo,
+              message: `服务端查单核验通过！订单 ${data.order.orderId} 已确认付款并解锁完整交付物。`,
+            });
+          } else {
+            setReturnBanner({
+              status: 'pending',
+              orderId: outTradeNo,
+              message: data.error || `订单 ${outTradeNo} 当前状态：${data.tradeStatus || 'WAIT_BUYER_PAY'}，尚未确认付款完成。`,
+            });
+          }
+        })
+        .catch(() => {
+          setReturnBanner({
+            status: 'pending',
+            orderId: outTradeNo,
+            message: `暂时无法连接服务端查单接口，请稍后刷新或点击重新查单确认订单 ${outTradeNo}。`,
+          });
+        });
+    }
   }, []);
 
   const handleSelectSku = (skuId: ServiceSkuId) => {
@@ -104,6 +157,7 @@ export default function App() {
 
   const handleCreateOrder = async () => {
     setSecurityTestMsg(null);
+    setPaymentHtml(null);
     try {
       const resp = await fetch('/api/orders', {
         method: 'POST',
@@ -117,8 +171,14 @@ export default function App() {
         }),
       });
       if (!resp.ok) throw new Error('Order creation failed');
-      const data = (await resp.json()) as { order: PayOrder };
+      const data = (await resp.json()) as {
+        order: PayOrder;
+        paymentHtml?: string | null;
+        alipayMode?: 'demo' | 'alipay_sandbox' | 'live';
+      };
+      if (data.alipayMode) setAlipayMode(data.alipayMode);
       setActiveOrder(data.order);
+      setPaymentHtml(data.paymentHtml ?? null);
       setCheckoutOpen(true);
     } catch {
       // Pure static fallback if server isn't running
@@ -135,6 +195,52 @@ export default function App() {
       };
       setActiveOrder(fallbackOrder);
       setCheckoutOpen(true);
+    }
+  };
+
+  // Official Alipay pageExec POST form auto-submission (per alipay-sdk-reminder.md)
+  const handleLaunchAlipayCashier = () => {
+    if (!paymentHtml) return;
+    const container = document.createElement('div');
+    container.innerHTML = paymentHtml;
+    container.style.position = 'fixed';
+    container.style.top = '0';
+    container.style.left = '0';
+    container.style.width = '100%';
+    container.style.height = '100%';
+    container.style.zIndex = '9999';
+    container.style.background = 'white';
+    document.body.appendChild(container);
+    const form = container.querySelector('form');
+    if (form) form.submit();
+  };
+
+  const handleActiveTradeQuery = async () => {
+    if (!activeOrder) return;
+    setSecurityTestMsg('正在调用服务端 alipay.trade.query 主动核验支付状态…');
+    try {
+      const resp = await fetch(`/api/orders/${encodeURIComponent(activeOrder.orderId)}/query`, {
+        method: 'POST',
+      });
+      const data = (await resp.json()) as {
+        paid?: boolean;
+        tradeStatus?: string;
+        order?: PayOrder;
+        error?: string;
+      };
+      if (data.paid && data.order) {
+        setActiveOrder(data.order);
+        setUnlockedFingerprint(deliverable.fingerprint);
+        setOrderHistory((prev) => [data.order!, ...prev.filter((o) => o.orderId !== data.order!.orderId)]);
+        setCheckoutOpen(false);
+        setSecurityTestMsg(null);
+      } else {
+        setSecurityTestMsg(
+          data.error || `服务端查单返回：${data.tradeStatus || 'WAIT_BUYER_PAY'}（未付款前门禁持续锁定）`,
+        );
+      }
+    } catch {
+      setSecurityTestMsg('服务端查单请求失败，请检查后端服务状态。');
     }
   };
 
@@ -357,7 +463,7 @@ export default function App() {
                   微交付雇佣台 · PayPerProof
                 </h1>
                 <span className="rounded-md bg-blue-50 px-2 py-0.5 font-mono text-[10px] font-bold text-[#1677ff]">
-                  Alipay AI Pay · {alipayMode === 'live' ? 'LIVE' : 'SANDBOX'}
+                  Alipay AI Pay · {alipayMode === 'live' ? 'LIVE 生产实收' : alipayMode === 'alipay_sandbox' ? 'ALIPAY SANDBOX' : 'HMAC DEMO'}
                 </span>
               </div>
               <p className="text-xs text-slate-500">
@@ -406,6 +512,51 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {returnBanner && (
+        <div className="mx-auto max-w-7xl px-4 pt-4">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs ${
+              returnBanner.status === 'paid'
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                : returnBanner.status === 'checking'
+                  ? 'border-blue-300 bg-blue-50 text-blue-900'
+                  : 'border-slate-300 bg-white text-slate-700'
+            }`}
+          >
+            <div>
+              <div className="font-bold">{returnBanner.message}</div>
+              {returnBanner.tradeNo && (
+                <div className="mt-1 font-mono text-[11px]">
+                  支付宝官方交易号：<strong>{returnBanner.tradeNo}</strong>
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {returnBanner.tradeNo && (
+                <button
+                  type="button"
+                  onClick={() => handleCopyText('return_trade_no', returnBanner.tradeNo!)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  {copiedId === 'return_trade_no' ? '已复制交易号' : '复制 28 位交易号'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setReturnBanner(null);
+                  window.history.replaceState({}, '', '/');
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                返回工作台
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {mode === 'vibe_pay' ? (
         <main className="mx-auto flex max-w-7xl flex-col gap-5 px-4 pt-5">
@@ -794,22 +945,42 @@ export default function App() {
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3">
-              <button
-                type="button"
-                onClick={() => void handleTestUnauthorizedAccess()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-              >
-                <ShieldAlert className="h-3.5 w-3.5 text-amber-600" />
-                测试未付款越权拦截 (403)
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleConfirmPaymentWebhook()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1677ff] px-5 py-2 text-xs font-bold text-white hover:bg-blue-600"
-              >
-                <CheckCircle2 className="h-4 w-4" />
-                模拟支付宝回调验签成功并立即履约
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleTestUnauthorizedAccess()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <ShieldAlert className="h-3.5 w-3.5 text-amber-600" />
+                  测试未付款越权拦截 (403)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleActiveTradeQuery()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-[#1677ff] hover:bg-blue-100"
+                >
+                  主动查单核验 (trade.query)
+                </button>
+              </div>
+              {paymentHtml ? (
+                <button
+                  type="button"
+                  onClick={handleLaunchAlipayCashier}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1677ff] px-5 py-2 text-xs font-bold text-white hover:bg-blue-600"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  前往支付宝官方收银台支付 ¥{activeOrder.amountYuan.toFixed(2)}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmPaymentWebhook()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1677ff] px-5 py-2 text-xs font-bold text-white hover:bg-blue-600"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  模拟支付宝回调验签成功并立即履约
+                </button>
+              )}
             </div>
           </div>
         )}

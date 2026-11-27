@@ -2,8 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runMicroAudit } from '../src/engine/auditors';
 import { createPayPerProofServer } from '../server/index.mjs';
 
-describe('pay-per-proof auditors & strict HMAC payment gate', () => {
-  const server = createPayPerProofServer();
+describe('pay-per-proof auditors, Vibe Pay routes & strict HMAC payment gate', () => {
+  const server = createPayPerProofServer({ persistToDisk: false });
   let baseUrl = '';
 
   beforeAll(async () => {
@@ -32,7 +32,7 @@ describe('pay-per-proof auditors & strict HMAC payment gate', () => {
     expect(resume.freePreviewFinding.title).toContain('零量化指标');
   });
 
-  it('blocks unpaid and tampered delivery requests with HTTP 403 and unlocks only after verified Alipay webhook', async () => {
+  it('blocks unpaid and tampered delivery requests with HTTP 403 and unlocks only after verified webhook', async () => {
     // 1. Create order
     const createResp = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
@@ -51,13 +51,19 @@ describe('pay-per-proof auditors & strict HMAC payment gate', () => {
     };
     expect(order.status).toBe('QR_ISSUED');
 
-    // 2. Unpaid access MUST be blocked with 403
+    // 2. Active trade query before payment MUST report unpaid
+    const queryBefore = await fetch(`${baseUrl}/api/orders/${order.orderId}/query`, { method: 'POST' });
+    expect(queryBefore.status).toBe(200);
+    const queryBeforeData = (await queryBefore.json()) as { paid: boolean };
+    expect(queryBeforeData.paid).toBe(false);
+
+    // 3. Unpaid access MUST be blocked with 403
     const unpaidResp = await fetch(
       `${baseUrl}/api/orders/${order.orderId}/deliver?token=${order.hmacToken}`,
     );
     expect(unpaidResp.status).toBe(403);
 
-    // 3. Forged webhook signature MUST be blocked with 403
+    // 4. Forged webhook signature MUST be blocked with 403
     const forgedWebhook = await fetch(`${baseUrl}/api/webhook/alipay`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -65,7 +71,16 @@ describe('pay-per-proof auditors & strict HMAC payment gate', () => {
     });
     expect(forgedWebhook.status).toBe(403);
 
-    // 4. Legitimate webhook settles & verifies order
+    // 5. Official /api/alipay/notify fails closed when unverified/unconfigured
+    const rawNotify = await fetch(`${baseUrl}/api/alipay/notify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `out_trade_no=${order.orderId}&trade_status=TRADE_SUCCESS&sign=INVALID`,
+    });
+    expect(rawNotify.status).toBe(200);
+    expect(await rawNotify.text()).toBe('fail');
+
+    // 6. Legitimate webhook settles & verifies order
     const validWebhook = await fetch(`${baseUrl}/api/webhook/alipay`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -73,12 +88,19 @@ describe('pay-per-proof auditors & strict HMAC payment gate', () => {
     });
     expect(validWebhook.status).toBe(200);
 
-    // 5. Delivery endpoint now unlocks cleanly with valid HMAC token
+    // 7. Delivery endpoint now unlocks cleanly with valid HMAC token
     const deliveredResp = await fetch(
       `${baseUrl}/api/orders/${order.orderId}/deliver?token=${order.hmacToken}`,
     );
     expect(deliveredResp.status).toBe(200);
     const deliveredData = (await deliveredResp.json()) as { unlocked: boolean };
     expect(deliveredData.unlocked).toBe(true);
+  });
+
+  it('serves GET /payment/return cleanly without 404 for synchronous Alipay return_url', async () => {
+    const returnResp = await fetch(`${baseUrl}/payment/return`);
+    expect(returnResp.status).toBe(200);
+    const html = await returnResp.text();
+    expect(html).toContain('<div id="root">');
   });
 });
