@@ -458,11 +458,11 @@ export default function App() {
               <Wallet className="h-5 w-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-base font-extrabold tracking-tight text-slate-900">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="whitespace-nowrap text-base font-extrabold tracking-tight text-slate-900">
                   微交付雇佣台 · PayPerProof
                 </h1>
-                <span className="rounded-md bg-blue-50 px-2 py-0.5 font-mono text-[10px] font-bold text-[#1677ff]">
+                <span className="shrink-0 whitespace-nowrap rounded-md bg-blue-50 px-2 py-0.5 font-mono text-[10px] font-bold text-[#1677ff]">
                   Alipay AI Pay · {alipayMode === 'live' ? 'LIVE 生产实收' : alipayMode === 'alipay_sandbox' ? 'ALIPAY SANDBOX' : 'HMAC DEMO'}
                 </span>
               </div>
@@ -886,6 +886,10 @@ export default function App() {
               <div>
                 <div className="text-xs text-blue-100">{activeOrder.skuName}</div>
                 <div className="mt-1 font-mono text-3xl font-black">¥{activeOrder.amountYuan.toFixed(2)}</div>
+                <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-semibold text-blue-50">
+                  <Sparkles className="h-3 w-3" />
+                  相比 ¥140/月订阅，本次按次微交付立省 ¥{Math.max(0, 140 - activeOrder.amountYuan).toFixed(2)}
+                </div>
               </div>
               <div className="flex h-24 w-24 flex-col items-center justify-center rounded-xl bg-white p-1.5 text-center text-[#1677ff]">
                 <svg viewBox="0 0 110 110" className="h-20 w-20" aria-label="支付宝微额收款二维码">

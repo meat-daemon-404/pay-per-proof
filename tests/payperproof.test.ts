@@ -30,6 +30,13 @@ describe('pay-per-proof auditors, Vibe Pay routes & strict HMAC payment gate', (
 
     const resume = runMicroAudit('resume_surgery', '负责后端开发，参与了大模型接入，完成了搜索功能，效果很好。');
     expect(resume.freePreviewFinding.title).toContain('零量化指标');
+
+    const rental = runMicroAudit(
+      'contract_audit',
+      '租期未满提前退房扣除全部押金概不退还，且甲方有权在租期内随时涨租或单方解除合同，到期自动续费。',
+    );
+    expect(rental.riskScore).toBeGreaterThanOrEqual(75);
+    expect(rental.freePreviewFinding.excerpt).toContain('原文定位');
   });
 
   it('blocks unpaid and tampered delivery requests with HTTP 403 and unlocks only after verified webhook', async () => {
