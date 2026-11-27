@@ -75,10 +75,11 @@ function loadAlipayConfig() {
   if (fs.existsSync(SANDBOX_CONFIG_FILE)) {
     try {
       const raw = JSON.parse(fs.readFileSync(SANDBOX_CONFIG_FILE, 'utf-8'));
-      const appId = String(raw.appId || raw.app_id || '').trim();
+      const appEntry = Array.isArray(raw.appIds) && raw.appIds.length > 0 ? raw.appIds[0] : raw;
+      const appId = String(appEntry.appId || appEntry.app_id || '').trim();
       // Per official alipay-sdk-reminder.md: Node.js MUST use PKCS#1 (appPrivatePkcsKey), raw without PEM wrappers
-      const privateKey = String(raw.appPrivatePkcsKey || '').trim();
-      const alipayPublicKey = String(raw.alipayPublicKey || raw.alipay_public_key || '').trim();
+      const privateKey = String(appEntry.appPrivatePkcsKey || '').trim();
+      const alipayPublicKey = String(appEntry.alipayPublicKey || appEntry.alipay_public_key || '').trim();
       if (appId && privateKey && alipayPublicKey) {
         return {
           mode: 'alipay_sandbox',
@@ -87,8 +88,8 @@ function loadAlipayConfig() {
           alipayPublicKey,
           gateway: String(raw.gateway || 'https://openapi-sandbox.dl.alipaydev.com/gateway.do').trim(),
           notifyUrl: envNotifyUrl,
-          sellerId: String(raw.sellerId || envSellerId || '').trim(),
-          sellerEmail: String(raw.sellerEmail || envSellerEmail || '').trim(),
+          sellerId: String(appEntry.pid || raw.sandboxAccounts?.partner?.merchantId || envSellerId || '').trim(),
+          sellerEmail: String(raw.sandboxAccounts?.partner?.email || envSellerEmail || '').trim(),
           publicBaseUrl: envPublicBaseUrl,
         };
       }
@@ -498,6 +499,35 @@ export function createPayPerProofServer(options = {}) {
         sendJson(res, 200, { ok: result?.code === '10000', outRequestNo, result });
       } catch (err) {
         sendJson(res, 502, { error: err instanceof Error ? err.message : '退款申请失败' });
+      }
+      return;
+    }
+
+    // Official Alipay refund query endpoint (alipay.trade.fastpay.refund.query)
+    const refundQueryMatch = urlPath.match(/^\/api\/orders\/([^/]+)\/refund-query$/);
+    if (refundQueryMatch && req.method === 'POST') {
+      const orderId = decodeURIComponent(refundQueryMatch[1]);
+      const order = store.get(orderId);
+      if (!order) {
+        sendJson(res, 404, { error: '订单不存在' });
+        return;
+      }
+      if (!alipaySdk) {
+        sendJson(res, 400, { error: '当前为演示模式，请接入支付宝密钥后使用官方退款查询接口' });
+        return;
+      }
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}');
+        const outRequestNo = String(body.outRequestNo || order.orderId);
+        const result = await alipaySdk.exec('alipay.trade.fastpay.refund.query', {
+          bizContent: {
+            out_trade_no: order.orderId,
+            out_request_no: outRequestNo,
+          },
+        });
+        sendJson(res, 200, { ok: result?.code === '10000', result });
+      } catch (err) {
+        sendJson(res, 502, { error: err instanceof Error ? err.message : '退款查询失败' });
       }
       return;
     }
