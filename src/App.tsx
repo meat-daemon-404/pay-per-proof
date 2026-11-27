@@ -20,6 +20,29 @@ import { downloadDeliveryReceiptPng } from './engine/receipt';
 import type { AgentPayStep, AuditDeliverable, PayOrder, ServiceSkuId } from './engine/types';
 import { ModalDialog } from './components/ModalDialog';
 
+function renderQrMatrixCells(seed: string): boolean[] {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const cells: boolean[] = [];
+  for (let row = 0; row < 11; row += 1) {
+    for (let col = 0; col < 11; col += 1) {
+      const inTL = row < 3 && col < 3;
+      const inTR = row < 3 && col >= 8;
+      const inBL = row >= 8 && col < 3;
+      if (inTL || inTR || inBL) {
+        cells.push(true);
+      } else {
+        h = Math.imul(h ^ (row * 31 + col * 17), 16777619);
+        cells.push((h >>> 24) % 2 === 0);
+      }
+    }
+  }
+  return cells;
+}
+
 export default function App() {
   const [mode, setMode] = useState<'vibe_pay' | 'agent_pay'>('vibe_pay');
   const [activeSkuId, setActiveSkuId] = useState<ServiceSkuId>('contract_audit');
@@ -713,10 +736,48 @@ export default function App() {
                 <div className="text-xs text-blue-100">{activeOrder.skuName}</div>
                 <div className="mt-1 font-mono text-3xl font-black">¥{activeOrder.amountYuan.toFixed(2)}</div>
               </div>
-              <div className="flex h-24 w-24 flex-col items-center justify-center rounded-xl bg-white p-2 text-center text-[#1677ff]">
-                <QrCode className="h-14 w-14" />
-                <span className="mt-1 font-mono text-[9px] font-bold">ALIPAY QR</span>
+              <div className="flex h-24 w-24 flex-col items-center justify-center rounded-xl bg-white p-1.5 text-center text-[#1677ff]">
+                <svg viewBox="0 0 110 110" className="h-20 w-20" aria-label="支付宝微额收款二维码">
+                  {renderQrMatrixCells(activeOrder.orderId).map((on, idx) =>
+                    on ? (
+                      <rect
+                        key={idx}
+                        x={(idx % 11) * 10}
+                        y={Math.floor(idx / 11) * 10}
+                        width="8.6"
+                        height="8.6"
+                        rx="1.2"
+                        fill="#0b2545"
+                      />
+                    ) : null,
+                  )}
+                  <rect x="38" y="38" width="34" height="34" rx="6" fill="#1677ff" />
+                  <text x="55" y="61" textAnchor="middle" fill="#ffffff" fontSize="18" fontWeight="bold">
+                    支
+                  </text>
+                </svg>
               </div>
+            </div>
+
+            {/* 4-Stage Real Order State Machine Bar */}
+            <div className="grid grid-cols-4 gap-1.5 text-center font-mono text-[10px]">
+              {[
+                { label: '1. CREATED', active: true },
+                { label: '2. QR_ISSUED', active: true },
+                { label: '3. HMAC_CHECK', active: activeOrder.status === 'DELIVERED' },
+                { label: '4. DELIVERED', active: activeOrder.status === 'DELIVERED' },
+              ].map((st) => (
+                <div
+                  key={st.label}
+                  className={`rounded-lg border px-1.5 py-1.5 font-bold ${
+                    st.active
+                      ? 'border-blue-400 bg-blue-50 text-[#1677ff]'
+                      : 'border-slate-200 bg-slate-50 text-slate-400'
+                  }`}
+                >
+                  {st.label}
+                </div>
+              ))}
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-600">
