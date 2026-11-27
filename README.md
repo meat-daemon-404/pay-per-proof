@@ -1,3 +1,19 @@
+---
+title: 微交付雇佣台 · PayPerProof
+emoji: 💳
+colorFrom: blue
+colorTo: indigo
+sdk: docker
+app_port: 7860
+domain:
+  - llm
+tags:
+  - PAYATHON
+  - VibePay
+  - AgentPay
+  - AI商业化
+---
+
 # 微交付雇佣台 · PayPerProof
 
 > **2026 支付宝 AI 付 PAYATHON 年度黑客松参赛作品**
