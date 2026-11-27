@@ -6,3 +6,5 @@ data/
 .alipay-sandbox.json
 .DS_Store
 *.log
+/.alipay-sandbox.json
+/.alipay-sandbox.*
