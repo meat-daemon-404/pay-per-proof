@@ -43,10 +43,31 @@ export function downloadDeliveryReceiptPng(order: PayOrder, deliverable: AuditDe
   ctx.fillStyle = '#059669';
   ctx.fillText(`HMAC 门禁校验：PASSED (${order.hmacToken.slice(0, 12)}...)`, 100, 466);
 
+  // Measure in the active font: a fixed character count can overflow a card
+  // or split an emoji. Keep the score even when the headline needs trimming.
+  const segmenter = typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+  const drawSummary = (text: string, x: number, y: number, suffix = '') => {
+    const available = width - 2 * x;
+    if (ctx.measureText(text + suffix).width <= available) {
+      ctx.fillText(text + suffix, x, y);
+      return;
+    }
+    const tail = '…' + suffix;
+    let prefix = '';
+    for (const part of segmenter?.segment(text) ?? text) {
+      const next = prefix + (typeof part === 'string' ? part : part.segment);
+      if (ctx.measureText(next + tail).width > available) break;
+      prefix = next;
+    }
+    ctx.fillText(prefix + tail, x, y);
+  };
+
   // Findings Summary
   ctx.fillStyle = '#0f172a';
   ctx.font = 'bold 30px "Inter", "Microsoft YaHei", sans-serif';
-  ctx.fillText(`诊断结论：${deliverable.headline}（风险分 ${deliverable.riskScore}/100）`, 68, 548);
+  drawSummary(`诊断结论：${deliverable.headline}`, 68, 548, `（风险分 ${deliverable.riskScore}/100）`);
 
   const allFindings = [deliverable.freePreviewFinding, ...deliverable.lockedFindings];
   let y = 588;
@@ -58,15 +79,15 @@ export function downloadDeliveryReceiptPng(order: PayOrder, deliverable: AuditDe
 
     ctx.fillStyle = '#0f172a';
     ctx.font = 'bold 24px "Inter", "Microsoft YaHei", sans-serif';
-    ctx.fillText(f.title.slice(0, 34), 98, y + 42);
+    drawSummary(f.title, 98, y + 42);
 
     ctx.fillStyle = '#475569';
     ctx.font = '20px "Inter", "Microsoft YaHei", sans-serif';
-    ctx.fillText(`风险剖析：${f.analysis.slice(0, 42)}`, 98, y + 84);
+    drawSummary(`风险剖析：${f.analysis}`, 98, y + 84);
 
     ctx.fillStyle = '#047857';
     ctx.font = 'bold 20px "Inter", "Microsoft YaHei", sans-serif';
-    ctx.fillText(`修改建议：${f.rewriteSuggestion.slice(0, 42)}`, 98, y + 122);
+    drawSummary(`修改建议：${f.rewriteSuggestion}`, 98, y + 122);
     y += 168;
   }
 
