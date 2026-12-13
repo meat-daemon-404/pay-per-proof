@@ -52,6 +52,19 @@ function simpleFingerprint(input: string): string {
   return `SHA256-SIM-${(hash >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
 }
 
+const excerptSegmenter = typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null;
+
+function clipExcerpt(text: string, limit: number, suffix = '…'): string {
+  if (text.length <= limit) return text;
+  // Keep the existing UTF-16 budget, backing up to the start of a split
+  // grapheme. Older browsers can still avoid cutting a surrogate pair.
+  const end = excerptSegmenter?.segment(text).containing(limit)?.index
+    ?? ((text.codePointAt(limit - 1) ?? 0) > 0xffff ? limit - 1 : limit);
+  return text.slice(0, end) + suffix;
+}
+
 function extractMatchedSentence(text: string, re: RegExp, fallback: string): string {
   const sentences = text
     .split(/[。！？；\n]+/)
@@ -59,8 +72,7 @@ function extractMatchedSentence(text: string, re: RegExp, fallback: string): str
     .filter(Boolean);
   const hit = sentences.find((s) => re.test(s));
   if (!hit) return fallback;
-  const clipped = hit.length > 48 ? `${hit.slice(0, 48)}…` : hit;
-  return `原文定位：“${clipped}”`;
+  return `原文定位：“${clipExcerpt(hit, 48)}”`;
 }
 
 export function runMicroAudit(skuId: ServiceSkuId, rawText: string): AuditDeliverable {
@@ -176,7 +188,7 @@ export function runMicroAudit(skuId: ServiceSkuId, rawText: string): AuditDelive
           id: 'c_default_1',
           severity: 'medium',
           title: '缺少明确的费用结算周期与违约救济对等条款',
-          excerpt: `原文定位：“${text.slice(0, 42) || '协议正文'}${text.length > 42 ? '…' : ''}”`,
+          excerpt: `原文定位：“${clipExcerpt(text || '协议正文', 42)}”`,
           analysis: '文本中未清晰界定付款/退款截止日、逾期违约责任是否双方对等，履约纠纷时维权成本高。',
           rewriteSuggestion: '建议补充：“费用须于验收通过后 5 个工作日内结清；任意一方违约承担同等比例违约责任。”',
         },
@@ -276,7 +288,7 @@ export function runMicroAudit(skuId: ServiceSkuId, rawText: string): AuditDelive
         id: 'p_no_baseline',
         severity: 'high',
         title: '缺失定量实验指标与强基线对比（无法证明创新有效性）',
-        excerpt: extractMatchedSentence(text, /实验|结果|表明|方法/, text.slice(0, 42) || '实验结论句'),
+        excerpt: extractMatchedSentence(text, /实验|结果|表明|方法/, clipExcerpt(text || '实验结论句', 42, '')),
         analysis: '没有交代评测数据集、对比基线（Baseline）与具体提升幅度，审稿人会直接质疑结论不可信。',
         rewriteSuggestion: '请补充：“在 [具体数据集] 上对比 [SOTA 基线 1/2]，核心指标提升 +X.X%，且消融实验验证各模块均具正向贡献。”',
       });
@@ -286,7 +298,7 @@ export function runMicroAudit(skuId: ServiceSkuId, rawText: string): AuditDelive
         id: 'p_structure',
         severity: 'medium',
         title: '缺少四要素闭环（痛点 → 核心方法机制 → 定量实验 → 消融/边界）',
-        excerpt: `原文定位：“${text.slice(0, 42) || '摘要正文'}${text.length > 42 ? '…' : ''}”`,
+        excerpt: `原文定位：“${clipExcerpt(text || '摘要正文', 42)}”`,
         analysis: '审稿人读摘要只找 4 句话：具体技术瓶颈、核心创新机理、量化实验结果、局限与开源可复现性。',
         rewriteSuggestion: '按「背景瓶颈(1句) → 方法机制(2句) → 量化对比结果(1句) → 消融与价值(1句)」重写至 180–240 字。',
       },
