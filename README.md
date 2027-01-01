@@ -17,6 +17,7 @@ tags:
 # 微交付雇佣台 · PayPerProof
 
 [![CI](https://github.com/meat-daemon-404/pay-per-proof/actions/workflows/ci.yml/badge.svg)](https://github.com/meat-daemon-404/pay-per-proof/actions/workflows/ci.yml)
+[![Pages](https://img.shields.io/badge/GitHub%20Pages-Live%20Showcase-3b82f6)](https://meat-daemon-404.github.io/pay-per-proof/)
 
 > **2026 支付宝 AI 付 PAYATHON 年度黑客松参赛作品**
 > 目标赛道：**Vibe Pay（个人微额收款闭环） + Agent Pay（智能体自主雇佣与预算门禁）**
