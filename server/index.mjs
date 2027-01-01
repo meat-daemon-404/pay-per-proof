@@ -258,14 +258,12 @@ export function signOrder(orderId, skuId, amountYuan, fingerprint) {
 }
 
 export function verifyOrderSignature(order, token) {
-  if (!order || !token) return false;
+  if (!order || typeof token !== 'string' || !token) return false;
   const expected = signOrder(order.orderId, order.skuId, order.amountYuan, order.deliverableFingerprint);
-  return (
-    crypto.timingSafeEqual(
-      Buffer.from(expected),
-      Buffer.from(String(token).padEnd(expected.length).slice(0, expected.length)),
-    ) && expected === token
-  );
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const actualBuf = Buffer.from(token, 'utf8');
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
 }
 
 function sendJson(res, status, payload) {
@@ -326,6 +324,7 @@ export function createPayPerProofServer(options = {}) {
   }
 
   return http.createServer(async (req, res) => {
+    try {
     const [urlPath, queryString] = (req.url || '/').split('?');
     const query = new URLSearchParams(queryString || '');
 
@@ -710,8 +709,8 @@ export function createPayPerProofServer(options = {}) {
 
     // Static bundle hosting with SPA fallback (including GET /payment/return)
     const safePath = path.normalize(urlPath).replace(/^(\.\.[/\\])+/, '');
-    let filePath = path.join(DIST_DIR, safePath === '/' ? 'index.html' : safePath);
-    if (!filePath.startsWith(DIST_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    let filePath = path.resolve(DIST_DIR, (safePath === '/' ? 'index.html' : safePath).replace(/^[/\\]+/, ''));
+    if ((filePath !== DIST_DIR && !filePath.startsWith(DIST_DIR + path.sep)) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
       filePath = path.join(DIST_DIR, 'index.html');
     }
     if (!fs.existsSync(filePath)) {
@@ -719,8 +718,17 @@ export function createPayPerProofServer(options = {}) {
       return;
     }
     const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'X-Content-Type-Options': 'nosniff',
+    });
     fs.createReadStream(filePath).pipe(res);
+    } catch (err) {
+      if (!res.headersSent) {
+        const status = err instanceof URIError ? 400 : 500;
+        sendJson(res, status, { error: err instanceof Error ? err.message : 'Internal server error' });
+      }
+    }
   });
 }
 

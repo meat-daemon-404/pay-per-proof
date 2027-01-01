@@ -130,7 +130,29 @@ describe('pay-per-proof v2 true server paywall, Vibe Pay routes & deliverables',
   it('serves GET /payment/return cleanly without 404 for synchronous Alipay return_url', async () => {
     const returnResp = await fetch(`${baseUrl}/payment/return`);
     expect(returnResp.status).toBe(200);
+    expect(returnResp.headers.get('x-content-type-options')).toBe('nosniff');
     const html = await returnResp.text();
     expect(html).toContain('<div id="root">');
+  });
+
+  it('rejects multi-byte UTF-8 forged tokens and malformed URL encodings without crashing', async () => {
+    const createResp = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        skuId: 'contract_audit',
+        skuName: '合同 10 秒避坑扫雷官',
+        amountYuan: 1.99,
+        channel: 'vibe_pay',
+        inputText: '乙方提前离职须支付违约金 10000 元。',
+      }),
+    });
+    const { order } = (await createResp.json()) as { order: { orderId: string } };
+    const multibyteToken = encodeURIComponent('中'.repeat(24));
+    const deliverBad = await fetch(`${baseUrl}/api/orders/${order.orderId}/deliver?token=${multibyteToken}`);
+    expect(deliverBad.status).toBe(403);
+
+    const badUri = await fetch(`${baseUrl}/api/orders/%E0%A4%A/deliver?token=abc`);
+    expect(badUri.status).toBe(400);
   });
 });
