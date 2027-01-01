@@ -36,6 +36,10 @@ tags:
 - **Agent Pay 自主雇佣流水线**：
   - 支持配置「任务总预算上限」与「单笔免密自动支付阈值」：低额 Skill 自动免密结算，超额调用自动触发 **HITL 人类签字门禁**，并产出带交付物指纹的可审计流水。
 - **1080×1360 电子验收凭证 PNG 导出**：每笔已履约订单均可导出含订单号、支付宝流水号、交付物指纹与风险修改清单的验收回执。
+- **v1.1 重放防护、验签 CLI 与台账导出（`server/security.mjs` + `scripts/verify-receipt.mjs`）**：
+  - `createReplayGuard`：支持 `nonce` + 时间戳 TTL / 时钟偏移窗口校验与有界内存自动清理，已接入 `POST /api/webhook/alipay`（重放返回 `HTTP 409`）。
+  - `GET /api/orders/export?format=json|csv`：脱敏导出账本（JSON 含 `BigInt` 精确到分汇总；CSV 防公式注入转义）。
+  - CLI：`pnpm verify:receipt -- verify --receipt <file.json>` 与 `pnpm export:ledger -- --orders data/orders.json --format csv`。
 
 ## 本地运行与验证
 

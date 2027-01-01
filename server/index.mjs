@@ -5,6 +5,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AlipaySdk } from 'alipay-sdk';
 import { buildUnpaidPreview, runServerMicroAudit } from './auditors.mjs';
+import {
+  computeReceiptDigest,
+  createReplayGuard,
+  exportOrdersLedgerCsv,
+  exportOrdersLedgerJson,
+} from './security.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
@@ -309,6 +315,7 @@ export function createPayPerProofServer(options = {}) {
   const persistToDisk = options.persistToDisk ?? process.env.NODE_ENV !== 'test';
   const forceDemoMode = Boolean(options.forceDemoMode);
   const store = createOrderStore(persistToDisk);
+  const replayGuard = createReplayGuard(options.replayGuardOptions || {});
   const alipayConfig = loadAlipayConfig({ forceDemoMode });
 
   let alipaySdk = null;
@@ -339,6 +346,7 @@ export function createPayPerProofServer(options = {}) {
         alipaySdkLoaded: Boolean(alipaySdk),
         gateway: alipayConfig.gateway || null,
         sdkHint: 'npx -y @alipay/alipay-aipay@latest install',
+        replayGuardActive: true,
         activeOrders: store.size(),
       });
       return;
@@ -656,10 +664,27 @@ export function createPayPerProofServer(options = {}) {
           sendJson(res, 403, { error: '403 验签失败：检测到伪造回调签名，拒绝放行履约！' });
           return;
         }
+        const reqNonce = req.headers['x-ppp-nonce'] || body.nonce;
+        const reqTimestamp = req.headers['x-ppp-timestamp'] || body.timestamp;
+        if (reqNonce !== undefined || reqTimestamp !== undefined) {
+          const guard = replayGuard.checkAndConsume({
+            nonce: typeof reqNonce === 'string' ? reqNonce : String(reqNonce || ''),
+            timestamp: reqTimestamp,
+            orderId: order.orderId,
+          });
+          if (!guard.ok) {
+            sendJson(res, guard.status || 409, {
+              error: `重放防护拦截 (${guard.reason})`,
+              code: guard.reason,
+            });
+            return;
+          }
+        }
         order.status = 'DELIVERED';
         order.paidAt = new Date().toISOString();
         order.deliveredAt = order.paidAt;
         order.alipayTradeNo = `20261127220014${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+        order.payloadDigest = computeReceiptDigest(order);
         store.set(order.orderId, order);
         sendJson(res, 200, { ok: true, order: sanitizeOrderForClient(order) });
       } catch (err) {
@@ -699,6 +724,31 @@ export function createPayPerProofServer(options = {}) {
         order: sanitizeOrderForClient(order),
         deliverable: order.fullDeliverable,
       });
+      return;
+    }
+
+    if (urlPath === '/api/orders/export' && req.method === 'GET') {
+      const format = (query.get('format') || 'json').toLowerCase();
+      const orders = store.list(200);
+      if (format === 'csv') {
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="payperproof-ledger.csv"',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(exportOrdersLedgerCsv(orders));
+        return;
+      }
+      if (format === 'json') {
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="payperproof-ledger.json"',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(exportOrdersLedgerJson(orders));
+        return;
+      }
+      sendJson(res, 400, { error: 'Unsupported export format; expected json or csv' });
       return;
     }
 

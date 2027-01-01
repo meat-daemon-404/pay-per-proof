@@ -33,8 +33,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Syntax check server
-        run: node --check server/index.mjs && node --check server/auditors.mjs
+      - name: Syntax check server and CLI
+        run: node --check server/index.mjs && node --check server/auditors.mjs && node --check server/security.mjs && node --check scripts/verify-receipt.mjs
 
       - name: Typecheck
         run: pnpm typecheck
