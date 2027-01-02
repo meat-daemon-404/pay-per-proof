@@ -1,6 +1,6 @@
 {
   "name": "pay-per-proof",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "《微交付雇佣台 · PayPerProof》— 2026 支付宝 AI 付 PAYATHON（Vibe Pay + Agent Pay）参赛作品",
@@ -10,6 +10,7 @@
     "start": "node server/index.mjs",
     "verify:receipt": "node scripts/verify-receipt.mjs",
     "export:ledger": "node scripts/verify-receipt.mjs export-ledger",
+    "audit:batch": "node scripts/verify-receipt.mjs audit-batch",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

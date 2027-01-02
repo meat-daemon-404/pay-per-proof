@@ -6,6 +6,7 @@ import {
   exportOrdersLedgerJson,
   verifyReceiptObject,
 } from '../server/security.mjs';
+import { auditReceiptBatch, formatBatchAuditMarkdown } from '../server/audit.mjs';
 
 function parseArgs(argv) {
   const positionals = [];
@@ -30,10 +31,11 @@ function parseArgs(argv) {
 
 function usage() {
   return [
-    'PayPerProof v1.1 Receipt Verifier & Ledger Exporter',
+    'PayPerProof v1.2 Receipt Verifier, Ledger Exporter & Batch Auditor',
     'Usage:',
     '  node scripts/verify-receipt.mjs verify --receipt <file.json> [--secret <hmac>] [--expect-amount <yuan>] [--expect-sku <id>] [--nonce <n>] [--timestamp <iso|ms>] [--ttl-ms <ms>] [--json]',
     '  node scripts/verify-receipt.mjs export-ledger --orders <data/orders.json> --format <json|csv> [--out <path>]',
+    '  node scripts/verify-receipt.mjs audit-batch --orders <data/orders.json> [--secret <hmac>] [--verify-signatures] [--prices <prices.json>] [--format json|md] [--strict] [--out <path>]',
   ].join('\n');
 }
 
@@ -98,6 +100,47 @@ function run() {
       process.stdout.write(output);
     }
     return 0;
+  }
+
+  if (command === 'audit-batch') {
+    const ordersPath = typeof flags.orders === 'string' ? flags.orders : 'data/orders.json';
+    const format = flags.json
+      ? 'json'
+      : typeof flags.format === 'string'
+        ? flags.format.toLowerCase()
+        : 'json';
+    if (format !== 'json' && format !== 'md' && format !== 'markdown') {
+      console.error('Error: --format must be json or md');
+      return 2;
+    }
+    const raw = JSON.parse(fs.readFileSync(path.resolve(ordersPath), 'utf-8'));
+    const orders = Array.isArray(raw) ? raw : Array.isArray(raw.orders) ? raw.orders : [];
+    const expectedSkuPrices =
+      typeof flags.prices === 'string'
+        ? JSON.parse(fs.readFileSync(path.resolve(flags.prices), 'utf-8'))
+        : undefined;
+
+    const report = auditReceiptBatch(orders, {
+      secret: typeof flags.secret === 'string' ? flags.secret : undefined,
+      verifySignatures: Boolean(flags['verify-signatures']),
+      expectedSkuPrices,
+      strict: Boolean(flags.strict),
+    });
+
+    const output =
+      format === 'json'
+        ? JSON.stringify(report, null, 2) + '\n'
+        : formatBatchAuditMarkdown(report);
+
+    if (typeof flags.out === 'string') {
+      const target = path.resolve(flags.out);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, output, 'utf-8');
+      console.log(`Audited ${orders.length} orders (ok=${report.ok}) -> ${target}`);
+    } else {
+      process.stdout.write(output);
+    }
+    return report.ok ? 0 : 1;
   }
 
   console.error(`Unknown command: ${command}\n\n${usage()}`);

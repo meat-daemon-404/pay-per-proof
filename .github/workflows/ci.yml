@@ -34,7 +34,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Syntax check server and CLI
-        run: node --check server/index.mjs && node --check server/auditors.mjs && node --check server/security.mjs && node --check scripts/verify-receipt.mjs
+        run: node --check server/index.mjs && node --check server/auditors.mjs && node --check server/security.mjs && node --check server/audit.mjs && node --check scripts/verify-receipt.mjs && node --check scripts/build-pages.mjs
 
       - name: Typecheck
         run: pnpm typecheck

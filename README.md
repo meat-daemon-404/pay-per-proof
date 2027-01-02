@@ -41,6 +41,7 @@ tags:
   - `createReplayGuard`：支持 `nonce` + 时间戳 TTL / 时钟偏移窗口校验与有界内存自动清理，已接入 `POST /api/webhook/alipay`（重放返回 `HTTP 409`）。
   - `GET /api/orders/export?format=json|csv`：脱敏导出账本（JSON 含 `BigInt` 精确到分汇总；CSV 防公式注入转义）。
   - CLI：`pnpm verify:receipt -- verify --receipt <file.json>` 与 `pnpm export:ledger -- --orders data/orders.json --format csv`。
+- **v1.2 批量回执审计与异常检测器（`server/audit.mjs` + `audit-batch`）**：检测重复订单号、重复支付宝流水号、SKU 价格不匹配、非法金额、HMAC/SHA-256 篡改及指纹复用，支持 `pnpm audit:batch -- --orders data/orders.json --format json|md --strict`。
 
 ## 本地运行与验证
 

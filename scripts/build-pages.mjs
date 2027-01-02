@@ -76,13 +76,16 @@ const receiptPath = path.join(SAMPLES_DIR, 'sample-receipt.json');
 const ordersRawPath = path.join(ROOT, '.tmp-sample-orders.json');
 const ledgerJsonPath = path.join(SAMPLES_DIR, 'sample-ledger.json');
 const ledgerCsvPath = path.join(SAMPLES_DIR, 'sample-ledger.csv');
+const auditJsonPath = path.join(SAMPLES_DIR, 'sample-audit.json');
+const auditMdPath = path.join(SAMPLES_DIR, 'sample-audit.md');
 
 fs.writeFileSync(receiptPath, JSON.stringify(primaryReceipt, null, 2) + '\n', 'utf-8');
 fs.writeFileSync(ordersRawPath, JSON.stringify({ orders: sampleOrders }, null, 2) + '\n', 'utf-8');
 
 let verifyOut;
+let auditOut;
 try {
-  // Run the real CLI verifier & ledger exporter
+  // Run the real CLI verifier, ledger exporter & batch auditor
   verifyOut = execFileSync(
     process.execPath,
     [
@@ -114,6 +117,35 @@ try {
     ],
     { encoding: 'utf-8' },
   );
+  execFileSync(
+    process.execPath,
+    [
+      path.join(ROOT, 'scripts', 'verify-receipt.mjs'),
+      'audit-batch',
+      '--orders',
+      ordersRawPath,
+      '--format',
+      'json',
+      '--out',
+      auditJsonPath,
+    ],
+    { encoding: 'utf-8' },
+  );
+  execFileSync(
+    process.execPath,
+    [
+      path.join(ROOT, 'scripts', 'verify-receipt.mjs'),
+      'audit-batch',
+      '--orders',
+      ordersRawPath,
+      '--format',
+      'md',
+      '--out',
+      auditMdPath,
+    ],
+    { encoding: 'utf-8' },
+  );
+  auditOut = fs.readFileSync(auditJsonPath, 'utf-8');
 } finally {
   fs.rmSync(ordersRawPath, { force: true });
 }
@@ -134,7 +166,7 @@ const html = `<!doctype html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; object-src 'none';" />
-  <title>PayPerProof v1.1 · 微交付雇佣台</title>
+  <title>PayPerProof v1.2 · 微交付雇佣台</title>
   <style>
     :root { --bg:#0b1020; --panel:#121931; --border:#253156; --text:#eef2ff; --muted:#97a5cc; --accent:#3b82f6; --ok:#22c55e; --code:#080c18; }
     * { box-sizing: border-box; }
@@ -163,7 +195,7 @@ const html = `<!doctype html>
   <div class="wrap">
     <header>
       <div>
-        <span class="badge">v1.1 · Zero-CDN Security Showcase</span>
+        <span class="badge">v1.2 · Zero-CDN Security Showcase</span>
         <h1 id="title">微交付雇佣台 · PayPerProof</h1>
         <p class="sub" id="subtitle">Vibe Pay + Agent Pay · 服务端支付门禁 · HMAC/SHA-256 验签与重放防护</p>
       </div>
@@ -186,6 +218,8 @@ const html = `<!doctype html>
         <a class="btn" href="./samples/sample-receipt.json" download>⬇ sample-receipt.json</a>
         <a class="btn" href="./samples/sample-ledger.json" download>⬇ sample-ledger.json</a>
         <a class="btn" href="./samples/sample-ledger.csv" download>⬇ sample-ledger.csv</a>
+        <a class="btn" href="./samples/sample-audit.json" download>⬇ sample-audit.json</a>
+        <a class="btn" href="./samples/sample-audit.md" download>⬇ sample-audit.md</a>
       </div>
     </div>
 
@@ -212,6 +246,11 @@ const html = `<!doctype html>
     <div class="card">
       <h2 style="margin:0 0 10px;font-size:17px;" id="csvHeading">CSV 台账预览（防公式注入转义）</h2>
       <pre>${esc(ledgerCsv.trim())}</pre>
+    </div>
+
+    <div class="card">
+      <h2 style="margin:0 0 10px;font-size:17px;" id="auditHeading">批量审计输出（audit-batch）</h2>
+      <pre>${esc(auditOut.trim())}</pre>
     </div>
   </div>
   <script>
